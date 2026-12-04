@@ -1,0 +1,19 @@
+<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Video link to audio</title>
+<style>body{font-family:system-ui,sans-serif;background:#f6f1e7;margin:0;padding:24px;color:#222}main{max-width:560px;margin:auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 2px 12px #0001}h1{font-size:22px;margin:0 0 4px}p{color:#555;margin:4px 0 16px}input,select,button{font-size:16px;padding:12px;border-radius:10px;border:1px solid #ccc;width:100%;box-sizing:border-box;margin-bottom:10px}button{background:#1f6f54;color:#fff;border:0;cursor:pointer}button:disabled{opacity:.6}#st{min-height:22px;font-size:14px}.err{color:#b00020}small{color:#777;display:block;margin-top:14px}audio{width:100%;margin-top:8px}a.dl{display:inline-block;margin-top:8px;color:#1f6f54;font-weight:600}</style></head><body><main>
+<h1>Video link to audio</h1><p>Paste a video link, get the audio file. / الصق رابط الفيديو واحصل على الصوت.</p>
+<input id="u" type="url" placeholder="https://..." autocomplete="off">
+<select id="f"><option value="mp3">MP3</option><option value="m4a">M4A</option><option value="wav">WAV</option></select>
+<button id="go" type="button">Extract audio</button><div id="st"></div><div id="out"></div>
+<small>Use only on videos you own or have permission to use. API: GET /api/audio?url=...&amp;format=mp3</small></main>
+<script>
+const $=id=>document.getElementById(id);
+async function run(){const url=$('u').value.trim();if(!url){$('st').textContent='Paste a link first';return}
+$('go').disabled=true;$('st').className='';$('st').textContent='Working... can take up to a minute';$('out').innerHTML='';
+try{const r=await fetch('/api/audio?url='+encodeURIComponent(url)+'&format='+$('f').value);
+if(!r.ok){let m='Failed';try{m=(await r.json()).error}catch(e){}throw new Error(m)}
+const b=await r.blob();const cd=r.headers.get('Content-Disposition')||'';const n=(cd.match(/filename="([^"]+)"/)||[])[1]||'audio.'+$('f').value;
+const o=URL.createObjectURL(b);$('st').textContent='Done ('+(b.size/1048576).toFixed(1)+' MB)';
+$('out').innerHTML='<audio controls src="'+o+'"></audio><a class="dl" download="'+n+'" href="'+o+'">Download '+n+'</a>';
+}catch(e){$('st').className='err';$('st').textContent=e.message}$('go').disabled=false}
+$('go').addEventListener('click',run);$('u').addEventListener('keydown',e=>{if(e.key==='Enter')run()});
+</script></body></html>
