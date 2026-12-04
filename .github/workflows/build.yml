@@ -1,0 +1,62 @@
+name: build-apk
+on:
+  workflow_dispatch:
+  push:
+    paths: ['src_app/**', '.github/workflows/build.yml']
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.24.5', channel: stable }
+      - name: Scaffold and build
+        run: |
+          flutter create --project-name audio_extractor --org com.ahmed --platforms android app
+          cp src_app/pubspec.yaml app/pubspec.yaml
+          cp src_app/main.dart app/lib/main.dart
+          cd app
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i 's#android:label="[^"]*"#android:label="Video to Audio"#' android/app/src/main/AndroidManifest.xml
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../video-to-audio.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: video-to-audio.apk }
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: Video to Audio APK
+          files: video-to-audio.apk
+  emulator:
+    needs: apk
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: apk }
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          script: |
+            adb install video-to-audio.apk
+            adb shell monkey -p com.ahmed.audio_extractor -c android.intent.category.LAUNCHER 1
+            sleep 8
+            adb exec-out screencap -p > shot1.png
+            adb shell input tap 540 330
+            adb shell input text "https://www.tiktok.com/@scout2015/video/6718335390845095173"
+            adb shell input keyevent 4
+            sleep 1
+            adb exec-out screencap -p > shot2.png
+      - uses: actions/upload-artifact@v4
+        with: { name: screens, path: 'shot*.png' }
