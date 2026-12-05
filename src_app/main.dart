@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -8,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 const kServer = 'https://audio-extractor-demo.onrender.com';
+String? lastAudioPath;
 
 void main() => runApp(const App());
 
@@ -18,7 +20,22 @@ class App extends StatelessWidget {
         title: 'Video to Audio',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(colorSchemeSeed: const Color(0xFF1F6F54), useMaterial3: true),
-        home: const Home(),
+        home: const Root(),
+      );
+}
+
+class Root extends StatelessWidget {
+  const Root({super.key});
+  @override
+  Widget build(BuildContext context) => DefaultTabController(
+        length: 2,
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Video to Audio'),
+            bottom: const TabBar(tabs: [Tab(text: 'Extract audio'), Tab(text: 'Merge audio + video')]),
+          ),
+          body: const TabBarView(children: [Home(), MergePage()]),
+        ),
       );
 }
 
@@ -89,6 +106,7 @@ class _HomeState extends State<Home> {
       await f.writeAsBytes(r.bodyBytes);
       setState(() {
         _path = f.path;
+        lastAudioPath = f.path;
         _status = '$n  (${(r.bodyBytes.length / 1048576).toStringAsFixed(1)} MB)';
       });
     } catch (e) {
@@ -118,7 +136,6 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Video link to audio')),
       body: ListView(padding: const EdgeInsets.all(20), children: [
         TextField(
           controller: _url,
@@ -190,5 +207,133 @@ class _HomeState extends State<Home> {
         ),
       ]),
     );
+  }
+}
+
+class MergePage extends StatefulWidget {
+  const MergePage({super.key});
+  @override
+  State<MergePage> createState() => _MergePageState();
+}
+
+class _MergePageState extends State<MergePage> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+  String? _video, _audio, _out, _error;
+  bool _busy = false;
+  int _secs = 0;
+  Timer? _timer;
+
+  String _name(String p) => p.split('/').last;
+
+  Future<void> _pick(bool video) async {
+    final r = await FilePicker.platform.pickFiles(type: video ? FileType.video : FileType.audio);
+    final p = r?.files.single.path;
+    if (p != null) setState(() => video ? _video = p : _audio = p);
+  }
+
+  Future<void> _merge() async {
+    if (_video == null || _audio == null) {
+      setState(() => _error = 'Pick a video and an audio file first');
+      return;
+    }
+    final total = File(_video!).lengthSync() + File(_audio!).lengthSync();
+    if (total > 100 * 1024 * 1024) {
+      setState(() => _error = 'Files are too big. Max 100 MB total (yours: ${(total / 1048576).toStringAsFixed(0)} MB)');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _out = null;
+      _secs = 0;
+    });
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => _secs++));
+    try {
+      final req = http.MultipartRequest('POST', Uri.parse('$kServer/api/merge'))
+        ..files.add(await http.MultipartFile.fromPath('video', _video!))
+        ..files.add(await http.MultipartFile.fromPath('audio', _audio!));
+      final resp = await req.send().timeout(const Duration(minutes: 8));
+      final bytes = await resp.stream.toBytes();
+      if (resp.statusCode != 200) {
+        var msg = 'Failed (${resp.statusCode})';
+        final m = RegExp(r'"error":\s*"([^"]*)"').firstMatch(String.fromCharCodes(bytes));
+        if (m != null) msg = m.group(1)!;
+        throw Exception(msg);
+      }
+      final dir = await getApplicationDocumentsDirectory();
+      final f = File('${dir.path}/merged_${DateTime.now().millisecondsSinceEpoch}.mp4');
+      await f.writeAsBytes(bytes);
+      setState(() => _out = f.path);
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _timer?.cancel();
+      setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return ListView(padding: const EdgeInsets.all(20), children: [
+      OutlinedButton.icon(
+        onPressed: _busy ? null : () => _pick(true),
+        icon: const Icon(Icons.video_file),
+        label: Text(_video == null ? 'Pick video' : _name(_video!)),
+      ),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(
+        onPressed: _busy ? null : () => _pick(false),
+        icon: const Icon(Icons.audio_file),
+        label: Text(_audio == null ? 'Pick audio (MP3 etc.)' : _name(_audio!)),
+      ),
+      if (lastAudioPath != null && _audio != lastAudioPath)
+        TextButton(
+          onPressed: _busy ? null : () => setState(() => _audio = lastAudioPath),
+          child: const Text('Use the audio I just extracted'),
+        ),
+      const SizedBox(height: 10),
+      FilledButton.icon(
+        onPressed: _busy ? null : _merge,
+        icon: const Icon(Icons.merge_type),
+        label: const Text('Merge into new video'),
+      ),
+      const SizedBox(height: 16),
+      if (_busy)
+        Column(children: [
+          const LinearProgressIndicator(),
+          const SizedBox(height: 8),
+          Text('Uploading and merging... ${_secs}s'),
+          const SizedBox(height: 4),
+          const Text(
+            'The free server sleeps when idle. The first request can take 30-60 seconds to wake it up.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.black54),
+          ),
+        ]),
+      if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+      if (_out != null)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Done: ${_name(_out!)} (${(File(_out!).lengthSync() / 1048576).toStringAsFixed(1)} MB)',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: () => Share.shareXFiles([XFile(_out!)]),
+                icon: const Icon(Icons.save_alt),
+                label: const Text('Save / Share video'),
+              ),
+            ]),
+          ),
+        ),
+      const SizedBox(height: 24),
+      const Text(
+        'Max 100 MB total. The video picture is kept, its own sound is replaced by the audio you pick. Output is shortened to the shorter of the two.',
+        style: TextStyle(color: Colors.black54, fontSize: 12),
+      ),
+    ]);
   }
 }
