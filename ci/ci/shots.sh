@@ -5,6 +5,12 @@ dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sd
 tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
   dump
   xy=$(python3 - "$1" <<'PY'
+# Drives the installed app on the emulator and takes screenshots with the emulator's screencap.
+cd "$(dirname "$0")/../.."
+dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
+tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
+  dump
+  xy=$(python3 - "$1" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 pat = sys.argv[1]
 try:
@@ -49,9 +55,12 @@ sleep 2
 shot v3_1_extract.png
 
 pick() { # $1 button text, $2 file name
-  tapfind "$1"; sleep 3
+  tapfind "$1"; sleep 4
   tapfind '^ALLOW\s*$' && sleep 3
-  tapfind 'Show roots'; sleep 1; tapfind '^Downloads$'; sleep 2
+  tapfind 'Show roots'; sleep 3
+  tapfind '^Downloads$' || { sleep 3; tapfind '^Downloads$'; }
+  sleep 3
+  shot "v3_debug_list_$2.png"
   tapfind "Preview the file $2" || tapfind "$2"
   sleep 2
   shot "v3_debug_sel_$2.png"
@@ -65,7 +74,7 @@ pick() { # $1 button text, $2 file name
   if ! inapp; then
     echo "PICKER STILL OPEN after $2"
     cp ui.xml "v3_picker_$2.xml"
-    adb shell input keyevent 4; sleep 3
+    for i in 1 2 3; do adb shell input keyevent 4; sleep 2; inapp && break; done
   fi
 }
 
@@ -82,6 +91,7 @@ if ! grep -q 'Pick video' ui.xml && ! grep -q 'Pick audio' ui.xml; then
   shot v3_4_merge_result.png
 fi
 
+if ! inapp; then adb shell input keyevent 4; sleep 2; fi
 tapfind 'Transcript'; sleep 3
 tapfind 'CLASS:EditText'; sleep 1
 adb shell input text "https://www.facebook.com/facebook/videos/10153231379946729/"
