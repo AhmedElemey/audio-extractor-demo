@@ -94,7 +94,7 @@ def transcribe(url, lang, words=False, max_s=None):
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
-import captions, time
+import capgen as captions, time
 JOBS = {}
 RENDER = threading.Semaphore(1)
 CAP_MAX_S = 120
