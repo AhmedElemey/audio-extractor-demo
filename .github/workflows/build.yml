@@ -1,8 +1,11 @@
 name: build-apk
+concurrency:
+  group: build
+  cancel-in-progress: true
 on:
   workflow_dispatch:
   push:
-    paths: ['src_app/**', '.github/workflows/build.yml']
+    paths: ['src_app/**', '.github/workflows/build.yml', 'ci/**']
 permissions:
   contents: write
 jobs:
@@ -38,8 +41,11 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: apk }
+      - name: Install ffmpeg
+        run: sudo apt-get update -y && sudo apt-get install -y ffmpeg
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -50,31 +56,17 @@ jobs:
           arch: x86_64
           script: |
             adb install video-to-audio.apk
-            adb shell monkey -p com.ahmed.audio_extractor -c android.intent.category.LAUNCHER 1
-            sleep 10
-            adb exec-out screencap -p > shot1_extract.png
-            adb shell input tap 540 460
-            adb shell input text "https://example.com/video"
-            adb shell input keyevent 4
-            sleep 1
-            adb exec-out screencap -p > shot2_extract_typed.png
-            adb shell input tap 540 290
-            sleep 2
-            adb exec-out screencap -p > shot3_merge.png
-            adb shell input tap 900 290
-            sleep 2
-            adb exec-out screencap -p > shot4_captions.png
-            adb shell input tap 540 290
-            sleep 1
-            adb shell pidof com.ahmed.audio_extractor > pid.txt
-            adb logcat -d -s flutter AndroidRuntime > log.txt
+            bash ci/ci/shots.sh
       - uses: actions/upload-artifact@v4
-        with: { name: screens, path: 'shot*.png' }
+        if: always()
+        with: { name: screens, path: '*.png' }
       - name: Attach screenshots to release
+        if: always()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
           files: |
-            shot*.png
-            pid.txt
+            v3_*.png
+
             log.txt
+            v3_notfound_*.xml
