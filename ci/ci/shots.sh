@@ -10,6 +10,11 @@ cd "$(dirname "$0")/../.."
 dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
 tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
   dump
+# Drives the installed app on the emulator and takes screenshots with the emulator's screencap.
+cd "$(dirname "$0")/../.."
+dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
+tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
+  dump
   xy=$(python3 - "$1" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 pat = sys.argv[1]
@@ -45,8 +50,18 @@ adb push test_audio.mp3 /sdcard/Download/test_audio.mp3
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/test_video.mp4 >/dev/null
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/test_audio.mp3 >/dev/null
 
-adb shell monkey -p com.ahmed.audio_extractor -c android.intent.category.LAUNCHER 1
-sleep 10
+launch() { # bring the app to the front, retrying while the emulator settles
+  for i in 1 2 3 4 5 6; do
+    adb shell am start -W -n com.ahmed.audio_extractor/.MainActivity >/dev/null 2>&1
+    sleep 8
+    dump
+    if grep -q 'Video to Audio' ui.xml; then echo "app up on try $i"; return 0; fi
+  done
+  echo "APP DID NOT START"
+  shot v3_debug_launch_fail.png
+  return 1
+}
+launch || exit 1
 tapfind 'CLASS:EditText'; sleep 1
 adb shell input text "https://www.facebook.com/facebook/videos/10153231379946729/"
 sleep 1
