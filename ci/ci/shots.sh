@@ -23,6 +23,12 @@ dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sd
 tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
   dump
   xy=$(python3 - "$1" <<'PY'
+# Drives the installed app on the emulator and takes screenshots with the emulator's screencap.
+cd "$(dirname "$0")/../.."
+dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
+tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
+  dump
+  xy=$(python3 - "$1" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 pat = sys.argv[1]
 try:
@@ -55,6 +61,21 @@ inapp() { # 0 when the app window is in front
   return 1
 }
 confirm() { tapfind '^(Open|Select|Done|Add|OK)$' && sleep 3; return 0; }
+
+# The runner's first install can fail silently; make sure the app is really there.
+adb wait-for-device
+: > log.txt
+if ! adb shell pm list packages | grep -q com.ahmed.audio_extractor; then
+  for i in 1 2 3; do
+    adb install -r -t video-to-audio.apk && break
+    sleep 10
+  done
+fi
+echo "installed:" >> log.txt
+adb shell pm list packages | grep -i ahmed >> log.txt 2>&1
+if ! adb shell pm list packages | grep -q com.ahmed.audio_extractor; then
+  echo "APP NOT INSTALLED"; shot v3_debug_notinstalled.png; exit 1
+fi
 
 ffmpeg -y -loglevel error -f lavfi -i testsrc=d=6:s=320x240:r=24 -c:v libx264 -pix_fmt yuv420p test_video.mp4
 ffmpeg -y -loglevel error -f lavfi -i sine=f=500:d=4 test_audio.mp3
@@ -126,4 +147,4 @@ sleep 1
 adb shell input keyevent 4
 sleep 2
 shot v3_3_captions.png
-adb logcat -d -s flutter AndroidRuntime > log.txt
+adb logcat -d -s flutter AndroidRuntime >> log.txt
