@@ -45,6 +45,82 @@ def extract(url, fmt):
         shutil.rmtree(d, ignore_errors=True)
 
 
+import urllib.request, uuid
+GROQ_KEY = os.environ.get("GROQ_API_KEY", "")
+
+def transcribe(url, lang, words=False, max_s=None):
+    d = tempfile.mkdtemp()
+    try:
+        out = os.path.join(d, "a.%(ext)s")
+        cmd = ["yt-dlp", "--no-playlist", "--no-warnings", "--max-filesize", "300M",
+               "--match-filter", f"duration<={max_s or MAX_MIN*60}", "-x", "--audio-format", "mp3",
+               "--postprocessor-args", "ffmpeg:-ac 1 -ar 16000 -b:a 32k", "-o", out, url]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=d)
+        p = os.path.join(d, "a.mp3")
+        if r.returncode != 0 or not os.path.exists(p):
+            err = [l for l in (r.stderr or "").splitlines() if l.startswith("ERROR")]
+            msg = err[-1].replace("ERROR: ", "") if err else "Could not get audio from this link"
+            if "does not pass filter" in r.stdout + r.stderr:
+                msg = f"Video is longer than {int((max_s or MAX_MIN*60)/60)} minutes"
+            return None, msg[:300]
+        audio = open(p, "rb").read()
+        if len(audio) > 24 * 1024 * 1024:
+            return None, "Audio too large to transcribe"
+        b = uuid.uuid4().hex
+        parts = []
+        fields = {"model": "whisper-large-v3", "response_format": "verbose_json" if words else "json", "temperature": "0"}
+        if words:
+            fields["timestamp_granularities[]"] = "word"
+        if lang and lang != "auto":
+            fields["language"] = lang
+        if lang == "ar":
+            fields["prompt"] = "تفريغ كلام بالعامية المصرية والفصحى."
+        for k, v in fields.items():
+            parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n'.encode() + audio + b"\r\n")
+        parts.append(f"--{b}--\r\n".encode())
+        req = urllib.request.Request("https://api.groq.com/openai/v1/audio/transcriptions", data=b"".join(parts),
+            headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "multipart/form-data; boundary=" + b, "User-Agent": "audio-extractor/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=200) as resp:
+                j = json.loads(resp.read())
+                return ((j.get("text", ""), j.get("words") or []) if words else j.get("text", "")), None
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")
+            if e.code == 429: return None, "Transcription limit reached, try again later"
+            return None, "Transcription failed (%d)" % e.code
+    except subprocess.TimeoutExpired:
+        return None, "Timed out"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+import captions, time
+JOBS = {}
+RENDER = threading.Semaphore(1)
+CAP_MAX_S = 120
+
+def run_job(jid, url, credit, lang):
+    j = JOBS[jid]
+    d = tempfile.mkdtemp()
+    try:
+        j["stage"] = "transcribing"
+        res, err = transcribe(url, lang, words=True, max_s=CAP_MAX_S)
+        if err: j.update(status="error", error=err); return
+        text, words = res
+        if not words: j.update(status="error", error="No speech found"); return
+        j["text"] = text
+        j["stage"] = "rendering"
+        out = os.path.join(d, "captions.mp4")
+        ok, e = captions.render(words, credit, out, d)
+        if not ok: j.update(status="error", error="Rendering failed"); return
+        j["data"] = open(out, "rb").read()
+        j["status"] = "done"
+    except Exception as ex:
+        j.update(status="error", error="Unexpected error")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+        RENDER.release()
+
 MAX_UP = 100 * 1024 * 1024
 
 def merge(vpath, apath, d):
@@ -68,6 +144,19 @@ class H(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_OPTIONS(self): self.send(204, b"")
     def do_POST(self):
+        if urlparse(self.path).path == "/api/captions":
+            n = int(self.headers.get("Content-Length") or 0)
+            try: body = json.loads(self.rfile.read(min(n, 10000)) or b"{}")
+            except Exception: return self.send(400, b'{"error":"bad request"}')
+            url = str(body.get("url", "")).strip(); credit = str(body.get("credit", ""))[:120]; lang = str(body.get("lang", "ar"))
+            if not GROQ_KEY: return self.send(503, b'{"error":"Transcription is not set up on the server yet"}')
+            if not safe_url(url): return self.send(400, b'{"error":"Enter a valid public video link"}')
+            if not RENDER.acquire(blocking=False): return self.send(429, b'{"error":"Another video is being made, try again in a few minutes"}')
+            for k in [k for k, v in JOBS.items() if time.time() - v["t"] > 1800]: JOBS.pop(k, None)
+            jid = uuid.uuid4().hex[:12]
+            JOBS[jid] = {"status": "running", "stage": "starting", "t": time.time()}
+            threading.Thread(target=run_job, args=(jid, url, credit, lang), daemon=True).start()
+            return self.send(200, json.dumps({"id": jid}).encode())
         if urlparse(self.path).path != "/api/merge":
             return self.send(404, b'{"error":"not found"}')
         n = int(self.headers.get("Content-Length") or 0)
@@ -98,6 +187,25 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(os.path.join(os.path.dirname(__file__), "index.html"), "rb").read(), "text/html; charset=utf-8")
         if u.path == "/health":
             return self.send(200, b'{"ok":true}')
+        if u.path == "/api/job":
+            j = JOBS.get((q.get("id") or [""])[0])
+            if not j: return self.send(404, b'{"error":"unknown job"}')
+            return self.send(200, json.dumps({"status": j["status"], "stage": j.get("stage"), "error": j.get("error"), "text": j.get("text")}, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        if u.path == "/api/job/file":
+            j = JOBS.get((q.get("id") or [""])[0])
+            if not j or j["status"] != "done": return self.send(404, b'{"error":"not ready"}')
+            return self.send(200, j["data"], "video/mp4", {"Content-Disposition": 'attachment; filename="captions.mp4"'})
+        if u.path == "/api/transcribe":
+            url = (q.get("url") or [""])[0].strip(); lang = (q.get("lang") or ["ar"])[0]
+            if not GROQ_KEY: return self.send(503, b'{"error":"Transcription is not set up on the server yet"}')
+            if not safe_url(url): return self.send(400, b'{"error":"Enter a valid public video link"}')
+            if not SLOTS.acquire(blocking=False): return self.send(429, b'{"error":"Busy, try again in a minute"}')
+            try:
+                text, err = transcribe(url, lang)
+            finally:
+                SLOTS.release()
+            if err: return self.send(422, json.dumps({"error": err}).encode())
+            return self.send(200, json.dumps({"text": text}, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
         if u.path == "/api/audio":
             url = (q.get("url") or [""])[0].strip(); fmt = (q.get("format") or ["mp3"])[0]
             if fmt not in FORMATS: return self.send(400, b'{"error":"format must be mp3, m4a or wav"}')
