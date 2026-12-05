@@ -1,6 +1,6 @@
 #!/bin/bash
 # Drives the installed app on the emulator and takes screenshots with the emulator's screencap.
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
 tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
   dump
