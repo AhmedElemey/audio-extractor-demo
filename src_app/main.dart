@@ -33,7 +33,7 @@ class Root extends StatelessWidget {
         child: Scaffold(
           appBar: AppBar(
             title: const Text('Video to Audio'),
-            bottom: const TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [Tab(text: 'Extract audio'), Tab(text: 'Merge audio + video'), Tab(text: 'Transcript + captions')]),
+            bottom: const TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [Tab(text: 'Extract'), Tab(text: 'Merge'), Tab(text: 'Transcript')]),
           ),
           body: const TabBarView(children: [Home(), MergePage(), CaptionsPage()]),
         ),
