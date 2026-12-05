@@ -17,6 +17,13 @@ tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
   dump
   xy=$(python3 - "$1" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
+# Drives the installed app on the emulator and takes screenshots with the emulator's screencap.
+cd "$(dirname "$0")/../.."
+dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
+tapfind() { # $1 = python regex on text/content-desc, or CLASS:EditText
+  dump
+  xy=$(python3 - "$1" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
 pat = sys.argv[1]
 try:
     root = ET.parse('ui.xml').getroot()
@@ -24,7 +31,12 @@ except Exception:
     sys.exit()
 for n in root.iter('node'):
     t = (n.get('text') or '') + ' ' + (n.get('content-desc') or '')
-    ok = (n.get('class') or '').endswith('EditText') if pat.startswith('CLASS:') else re.search(pat, t, re.I)
+    if pat.startswith('CLASS:'):
+        ok = (n.get('class') or '').endswith('EditText')
+    elif pat.startswith('TEXTONLY:'):
+        ok = (n.get('class') or '').endswith('TextView') and re.search(pat[9:], n.get('text') or '', re.I)
+    else:
+        ok = re.search(pat, t, re.I)
     if ok:
         m = re.findall(r'\d+', n.get('bounds'))
         x1, y1, x2, y2 = map(int, m)
@@ -36,10 +48,11 @@ PY
   echo "NOT FOUND: $1"; cp ui.xml "v3_notfound_$(echo "$1" | tr -dc 'A-Za-z').xml" 2>/dev/null; return 1
 }
 shot() { adb exec-out screencap -p > "$1"; }
-inapp() { # 0 when the app window is in front (no file picker on top)
+inapp() { # 0 when the app window is in front
   dump
   if grep -q 'Preview the file' ui.xml; then return 1; fi
-  return 0
+  if grep -q 'Extract audio\|Pick video\|Pick audio\|Merge into new video' ui.xml; then return 0; fi
+  return 1
 }
 confirm() { tapfind '^(Open|Select|Done|Add|OK)$' && sleep 3; return 0; }
 
@@ -52,10 +65,11 @@ adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:
 
 launch() { # bring the app to the front, retrying while the emulator settles
   for i in 1 2 3 4 5 6; do
+    adb shell monkey -p com.ahmed.audio_extractor -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
     adb shell am start -W -n com.ahmed.audio_extractor/.MainActivity >/dev/null 2>&1
     sleep 8
     dump
-    if grep -q 'Video to Audio' ui.xml; then echo "app up on try $i"; return 0; fi
+    if grep -q 'Extract audio' ui.xml; then echo "app up on try $i"; return 0; fi
   done
   echo "APP DID NOT START"
   shot v3_debug_launch_fail.png
@@ -76,16 +90,14 @@ pick() { # $1 button text, $2 file name
   tapfind '^Downloads$' || { sleep 3; tapfind '^Downloads$'; }
   sleep 3
   shot "v3_debug_list_$2.png"
-  tapfind "Preview the file $2" || tapfind "$2"
-  sleep 2
+  tapfind "TEXTONLY:$2" || tapfind "Preview the file $2" || tapfind "$2"
+  sleep 3
   shot "v3_debug_sel_$2.png"
-  confirm
   if ! inapp; then
     echo "second tap on $2"
-    tapfind "Preview the file $2" || tapfind "$2"; sleep 1
-    tapfind "Preview the file $2" || tapfind "$2"; sleep 3
-    confirm
+    tapfind "TEXTONLY:$2"; sleep 3
   fi
+  if ! inapp; then confirm; fi
   if ! inapp; then
     echo "PICKER STILL OPEN after $2"
     cp ui.xml "v3_picker_$2.xml"
