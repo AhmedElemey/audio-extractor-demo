@@ -42,6 +42,7 @@ shot v3_1_extract.png
 
 pick() { # $1 button text, $2 file name
   tapfind "$1"; sleep 3
+  tapfind '^ALLOW\s*$' && sleep 3
   shot "v3_debug_picker_$2.png"
   tapfind "$2" || { tapfind 'Show roots|Open drawer|Navigate up' ; sleep 1; tapfind 'Downloads'; sleep 2; tapfind "$2"; }
   sleep 3
