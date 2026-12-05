@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
@@ -28,13 +29,13 @@ class Root extends StatelessWidget {
   const Root({super.key});
   @override
   Widget build(BuildContext context) => DefaultTabController(
-        length: 2,
+        length: 3,
         child: Scaffold(
           appBar: AppBar(
             title: const Text('Video to Audio'),
-            bottom: const TabBar(tabs: [Tab(text: 'Extract audio'), Tab(text: 'Merge audio + video')]),
+            bottom: const TabBar(tabs: [Tab(text: 'Extract audio'), Tab(text: 'Merge audio + video'), Tab(text: 'Transcript + captions')]),
           ),
-          body: const TabBarView(children: [Home(), MergePage()]),
+          body: const TabBarView(children: [Home(), MergePage(), CaptionsPage()]),
         ),
       );
 }
@@ -332,6 +333,224 @@ class _MergePageState extends State<MergePage> with AutomaticKeepAliveClientMixi
       const SizedBox(height: 24),
       const Text(
         'Max 100 MB total. The video picture is kept, its own sound is replaced by the audio you pick. Output is shortened to the shorter of the two.',
+        style: TextStyle(color: Colors.black54, fontSize: 12),
+      ),
+    ]);
+  }
+}
+
+class CaptionsPage extends StatefulWidget {
+  const CaptionsPage({super.key});
+  @override
+  State<CaptionsPage> createState() => _CaptionsPageState();
+}
+
+class _CaptionsPageState extends State<CaptionsPage> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+  final _url = TextEditingController();
+  final _credit = TextEditingController();
+  bool _busy = false;
+  String? _error, _text, _video, _stage;
+  int _secs = 0;
+  Timer? _timer;
+
+  void _start() {
+    _timer?.cancel();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _text = null;
+      _video = null;
+      _stage = null;
+      _secs = 0;
+    });
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => _secs++));
+  }
+
+  void _stop() {
+    _timer?.cancel();
+    setState(() => _busy = false);
+  }
+
+  String? _checkLink() {
+    final l = _url.text.trim();
+    if (!l.startsWith('http')) {
+      setState(() => _error = 'Paste a full video link starting with http');
+      return null;
+    }
+    return l;
+  }
+
+  Future<void> _transcribe() async {
+    final l = _checkLink();
+    if (l == null) return;
+    _start();
+    try {
+      final r = await http
+          .get(Uri.parse('$kServer/api/transcribe').replace(queryParameters: {'url': l, 'lang': 'ar'}))
+          .timeout(const Duration(minutes: 6));
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      if (r.statusCode != 200) throw Exception(j['error'] ?? 'Failed (${r.statusCode})');
+      setState(() => _text = j['text'] as String);
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _stop();
+    }
+  }
+
+  Future<void> _captions() async {
+    final l = _checkLink();
+    if (l == null) return;
+    _start();
+    try {
+      final r = await http
+          .post(Uri.parse('$kServer/api/captions'),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'url': l, 'credit': _credit.text.trim(), 'lang': 'ar'}))
+          .timeout(const Duration(minutes: 3));
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      if (r.statusCode != 200) throw Exception(j['error'] ?? 'Failed (${r.statusCode})');
+      final id = j['id'];
+      for (var i = 0; i < 240; i++) {
+        await Future.delayed(const Duration(seconds: 3));
+        final s = await http.get(Uri.parse('$kServer/api/job?id=$id')).timeout(const Duration(seconds: 60));
+        final sj = jsonDecode(utf8.decode(s.bodyBytes));
+        if (s.statusCode != 200) throw Exception(sj['error'] ?? 'Lost the job');
+        setState(() {
+          _stage = sj['stage'] as String?;
+          if (sj['text'] != null) _text = sj['text'] as String;
+        });
+        if (sj['status'] == 'error') throw Exception(sj['error'] ?? 'Failed');
+        if (sj['status'] == 'done') {
+          final f = await http.get(Uri.parse('$kServer/api/job/file?id=$id')).timeout(const Duration(minutes: 3));
+          if (f.statusCode != 200) throw Exception('Could not download the video');
+          final dir = await getApplicationDocumentsDirectory();
+          final file = File('${dir.path}/captions_${DateTime.now().millisecondsSinceEpoch}.mp4');
+          await file.writeAsBytes(f.bodyBytes);
+          setState(() => _video = file.path);
+          return;
+        }
+      }
+      throw Exception('Took too long');
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      _stop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return ListView(padding: const EdgeInsets.all(20), children: [
+      TextField(
+        controller: _url,
+        keyboardType: TextInputType.url,
+        decoration: InputDecoration(
+          labelText: 'Video link',
+          hintText: 'https://...',
+          border: const OutlineInputBorder(),
+          suffixIcon: IconButton(
+            icon: const Icon(Icons.content_paste),
+            onPressed: () async {
+              final d = await Clipboard.getData('text/plain');
+              if (d?.text != null) setState(() => _url.text = d!.text!.trim());
+            },
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _credit,
+        decoration: const InputDecoration(
+          labelText: 'Source line shown on the video (optional)',
+          hintText: 'المصدر: ...',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: _busy ? null : _transcribe,
+            icon: const Icon(Icons.subject),
+            label: const Text('Text only'),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: FilledButton.icon(
+            onPressed: _busy ? null : _captions,
+            icon: const Icon(Icons.movie),
+            label: const Text('Captioned video'),
+          ),
+        ),
+      ]),
+      const SizedBox(height: 16),
+      if (_busy)
+        Column(children: [
+          const LinearProgressIndicator(),
+          const SizedBox(height: 8),
+          Text('${_stage ?? 'Working'}... ${_secs}s'),
+          const SizedBox(height: 4),
+          const Text(
+            'The free server sleeps when idle. The first request can take 30-60 seconds to wake it up. A captioned video can take a few minutes.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.black54),
+          ),
+        ]),
+      if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+      if (_text != null)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Directionality(
+                textDirection: TextDirection.rtl,
+                child: SelectableText(_text!, style: const TextStyle(fontSize: 18, height: 1.5)),
+              ),
+              const SizedBox(height: 8),
+              Row(children: [
+                TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: _text!));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied')));
+                    }
+                  },
+                  icon: const Icon(Icons.copy),
+                  label: const Text('Copy'),
+                ),
+                TextButton.icon(
+                  onPressed: () => Share.share(_text!),
+                  icon: const Icon(Icons.share),
+                  label: const Text('Share'),
+                ),
+              ]),
+            ]),
+          ),
+        ),
+      if (_video != null)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Captioned video ready (${(File(_video!).lengthSync() / 1048576).toStringAsFixed(1)} MB, silent)',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: () => Share.shareXFiles([XFile(_video!)]),
+                icon: const Icon(Icons.save_alt),
+                label: const Text('Save / Share video'),
+              ),
+            ]),
+          ),
+        ),
+      const SizedBox(height: 24),
+      const Text(
+        'Arabic speech (Egyptian dialect included) up to 2 minutes of video. Text is machine transcription: check it before publishing. Use only on videos you own or have permission to use.',
         style: TextStyle(color: Colors.black54, fontSize: 12),
       ),
     ]);
