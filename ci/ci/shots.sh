@@ -25,6 +25,12 @@ PY
   echo "NOT FOUND: $1"; cp ui.xml "v3_notfound_$(echo "$1" | tr -dc 'A-Za-z').xml" 2>/dev/null; return 1
 }
 shot() { adb exec-out screencap -p > "$1"; }
+inapp() { # 0 when the app window is in front (no file picker on top)
+  dump
+  if grep -q 'Preview the file' ui.xml; then return 1; fi
+  return 0
+}
+confirm() { tapfind '^(Open|Select|Done|Add|OK)$' && sleep 3; return 0; }
 
 ffmpeg -y -loglevel error -f lavfi -i testsrc=d=6:s=320x240:r=24 -c:v libx264 -pix_fmt yuv420p test_video.mp4
 ffmpeg -y -loglevel error -f lavfi -i sine=f=500:d=4 test_audio.mp3
@@ -38,26 +44,49 @@ sleep 10
 tapfind 'CLASS:EditText'; sleep 1
 adb shell input text "https://www.facebook.com/facebook/videos/10153231379946729/"
 sleep 1
+adb shell input keyevent 4   # close the keyboard
+sleep 2
 shot v3_1_extract.png
 
 pick() { # $1 button text, $2 file name
   tapfind "$1"; sleep 3
   tapfind '^ALLOW\s*$' && sleep 3
-  shot "v3_debug_picker_$2.png"
-  tapfind "$2" || { tapfind 'Show roots|Open drawer|Navigate up' ; sleep 1; tapfind 'Downloads'; sleep 2; tapfind "$2"; }
+  tapfind 'Show roots'; sleep 1; tapfind '^Downloads$'; sleep 2
+  tapfind "Preview the file $2" || tapfind "$2"
   sleep 2
-  adb shell input keyevent 66
-  sleep 3
+  shot "v3_debug_sel_$2.png"
+  confirm
+  if ! inapp; then
+    echo "second tap on $2"
+    tapfind "Preview the file $2" || tapfind "$2"; sleep 1
+    tapfind "Preview the file $2" || tapfind "$2"; sleep 3
+    confirm
+  fi
+  if ! inapp; then
+    echo "PICKER STILL OPEN after $2"
+    cp ui.xml "v3_picker_$2.xml"
+    adb shell input keyevent 4; sleep 3
+  fi
 }
-tapfind 'Merge'; sleep 2
+
+tapfind 'Merge'; sleep 3
 pick 'Pick video' test_video.mp4
 shot v3_debug_after_video.png
 pick 'Pick audio' test_audio.mp3
+sleep 2
 shot v3_2_merge.png
 
-tapfind 'Transcript'; sleep 2
+# If both files were picked, run a merge from the app for end-to-end proof.
+if ! grep -q 'Pick video' ui.xml && ! grep -q 'Pick audio' ui.xml; then
+  tapfind 'Merge into new video'; sleep 75
+  shot v3_4_merge_result.png
+fi
+
+tapfind 'Transcript'; sleep 3
 tapfind 'CLASS:EditText'; sleep 1
 adb shell input text "https://www.facebook.com/facebook/videos/10153231379946729/"
 sleep 1
+adb shell input keyevent 4
+sleep 2
 shot v3_3_captions.png
 adb logcat -d -s flutter AndroidRuntime > log.txt
