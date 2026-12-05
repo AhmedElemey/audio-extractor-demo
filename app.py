@@ -1,4 +1,4 @@
-import os, re, shutil, subprocess, tempfile, threading, ipaddress, socket, json
+import cgi, os, re, shutil, subprocess, tempfile, threading, ipaddress, socket, json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -44,6 +44,19 @@ def extract(url, fmt):
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
+
+MAX_UP = 100 * 1024 * 1024
+
+def merge(vpath, apath, d):
+    out = os.path.join(d, "merged.mp4")
+    base = ["ffmpeg", "-y", "-loglevel", "error", "-i", vpath, "-i", apath, "-map", "0:v:0", "-map", "1:a:0", "-shortest"]
+    tail = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out]
+    for venc in (["-c:v", "copy"], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-vf", "scale='min(1280,iw)':-2"]):
+        r = subprocess.run(base + venc + tail, capture_output=True, text=True, timeout=280)
+        if r.returncode == 0 and os.path.exists(out):
+            return out, None
+    return None, "Could not merge these files (check the video has a picture and the audio is valid)"
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, code, body, ctype="application/json", extra=None):
@@ -54,6 +67,31 @@ class H(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(body)
     def do_OPTIONS(self): self.send(204, b"")
+    def do_POST(self):
+        if urlparse(self.path).path != "/api/merge":
+            return self.send(404, b'{"error":"not found"}')
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > MAX_UP + 1024 * 1024:
+            return self.send(413, b'{"error":"Files too large. Max 100 MB total"}')
+        if not SLOTS.acquire(blocking=False): return self.send(429, b'{"error":"Busy, try again in a minute"}')
+        d = tempfile.mkdtemp()
+        try:
+            form = cgi.FieldStorage(fp=self.rfile, headers=self.headers, environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers["Content-Type"], "CONTENT_LENGTH": str(n)})
+            if "video" not in form or "audio" not in form or not form["video"].filename or not form["audio"].filename:
+                return self.send(400, b'{"error":"Send a video file and an audio file"}')
+            paths = {}
+            for k in ("video", "audio"):
+                p = os.path.join(d, k + ".bin")
+                with open(p, "wb") as f: shutil.copyfileobj(form[k].file, f)
+                paths[k] = p
+            out, err = merge(paths["video"], paths["audio"], d)
+            if err: return self.send(422, json.dumps({"error": err}).encode())
+            data = open(out, "rb").read()
+            return self.send(200, data, "video/mp4", {"Content-Disposition": 'attachment; filename="merged.mp4"', "Access-Control-Expose-Headers": "Content-Disposition"})
+        except subprocess.TimeoutExpired:
+            return self.send(422, b'{"error":"Timed out. Try a shorter or smaller video"}')
+        finally:
+            SLOTS.release(); shutil.rmtree(d, ignore_errors=True)
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
         if u.path == "/":
