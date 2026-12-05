@@ -51,12 +51,30 @@ jobs:
           script: |
             adb install video-to-audio.apk
             adb shell monkey -p com.ahmed.audio_extractor -c android.intent.category.LAUNCHER 1
-            sleep 8
-            adb exec-out screencap -p > shot1.png
-            adb shell input tap 540 330
-            adb shell input text "https://www.tiktok.com/@scout2015/video/6718335390845095173"
+            sleep 10
+            adb exec-out screencap -p > shot1_extract.png
+            adb shell input tap 540 460
+            adb shell input text "https://example.com/video"
             adb shell input keyevent 4
             sleep 1
-            adb exec-out screencap -p > shot2.png
+            adb exec-out screencap -p > shot2_extract_typed.png
+            adb shell input tap 540 290
+            sleep 2
+            adb exec-out screencap -p > shot3_merge.png
+            adb shell input tap 900 290
+            sleep 2
+            adb exec-out screencap -p > shot4_captions.png
+            adb shell input tap 540 290
+            sleep 1
+            adb shell pidof com.ahmed.audio_extractor > pid.txt
+            adb logcat -d -s flutter AndroidRuntime > log.txt
       - uses: actions/upload-artifact@v4
         with: { name: screens, path: 'shot*.png' }
+      - name: Attach screenshots to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          files: |
+            shot*.png
+            pid.txt
+            log.txt
