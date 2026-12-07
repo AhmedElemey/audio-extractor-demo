@@ -7,6 +7,18 @@ MAX_MIN = int(os.environ.get("MAX_MINUTES", "20"))
 SLOTS = threading.Semaphore(2)
 FORMATS = {"mp3": ("mp3", "audio/mpeg"), "m4a": ("m4a", "audio/mp4"), "wav": ("wav", "audio/wav")}
 
+# TikTok lists the post's music track as its own audio-only stream. That track is not the
+# sound of the video: for a post with a voice-over it is only the background music. So for
+# these hosts take the muxed video stream and pull its audio out, which is what plays in the
+# video. Other sites keep the plain best-audio pick.
+MUXED_HOSTS = ("tiktok.com", "douyin.com")
+
+def fmt_args(url):
+    h = (urlparse(url).hostname or "").lower()
+    if any(h == d or h.endswith("." + d) for d in MUXED_HOSTS):
+        return ["-f", "b/best"]
+    return []
+
 def safe_url(u):
     p = urlparse(u)
     if p.scheme not in ("http", "https") or not p.hostname:
@@ -25,6 +37,7 @@ def extract(url, fmt):
     try:
         out = os.path.join(d, "audio.%(ext)s")
         cmd = ["yt-dlp", "--no-playlist", "--no-warnings", "--max-filesize", "300M",
+               *fmt_args(url),
                "--match-filter", f"duration<={MAX_MIN*60}", "-x", "--audio-format", fmt,
                "--audio-quality", "0", "--restrict-filenames", "--print", "after_move:title",
                "-o", out, url]
@@ -53,6 +66,7 @@ def transcribe(url, lang, words=False, max_s=None):
     try:
         out = os.path.join(d, "a.%(ext)s")
         cmd = ["yt-dlp", "--no-playlist", "--no-warnings", "--max-filesize", "300M",
+               *fmt_args(url),
                "--match-filter", f"duration<={max_s or MAX_MIN*60}", "-x", "--audio-format", "mp3",
                "--postprocessor-args", "ffmpeg:-ac 1 -ar 16000 -b:a 32k", "-o", out, url]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=d)
