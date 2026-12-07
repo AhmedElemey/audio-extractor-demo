@@ -34,6 +34,30 @@ pat = sys.argv[1]
 try:
     root = ET.parse('ui.xml').getroot()
 except Exception:
+# Probe the installed app on the emulator: launch, then extract audio from a real TikTok link.
+cd "$(dirname "$0")/../.."
+LOG=log.txt
+: > "$LOG"
+say() { echo "$@" | tee -a "$LOG"; }
+dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
+shot() { adb exec-out screencap -p > "$1"; }
+texts() { python3 -c "
+import xml.etree.ElementTree as ET
+try:
+    r = ET.parse('ui.xml').getroot()
+except Exception:
+    print('(no dump)'); raise SystemExit
+out = [n.get('text') for n in r.iter('node') if (n.get('text') or '').strip()]
+print(' | '.join(out)[:900])
+"; }
+tapfind() { # $1 = regex on text/content-desc, or CLASS:EditText, or TEXTONLY:regex
+  dump
+  xy=$(python3 - "$1" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+pat = sys.argv[1]
+try:
+    root = ET.parse('ui.xml').getroot()
+except Exception:
     sys.exit()
 for n in root.iter('node'):
     t = (n.get('text') or '') + ' ' + (n.get('content-desc') or '')
@@ -50,101 +74,60 @@ for n in root.iter('node'):
         break
 PY
 )
-  if [ -n "$xy" ]; then echo "tap '$1' at $xy"; adb shell input tap $xy; return 0; fi
-  echo "NOT FOUND: $1"; cp ui.xml "v3_notfound_$(echo "$1" | tr -dc 'A-Za-z').xml" 2>/dev/null; return 1
+  if [ -n "$xy" ]; then say "tap '$1' at $xy"; adb shell input tap $xy; return 0; fi
+  say "NOT FOUND: $1"; return 1
 }
-shot() { adb exec-out screencap -p > "$1"; }
-inapp() { # 0 when the app window is in front
-  dump
-  if grep -q 'Preview the file' ui.xml; then return 1; fi
-  if grep -q 'Extract audio\|Pick video\|Pick audio\|Merge into new video' ui.xml; then return 0; fi
-  return 1
-}
-confirm() { tapfind '^(Open|Select|Done|Add|OK)$' && sleep 3; return 0; }
 
-# The runner's first install can fail silently; make sure the app is really there.
 adb wait-for-device
-: > log.txt
+say "== android $(adb shell getprop ro.build.version.release | tr -d '\r') sdk $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
 if ! adb shell pm list packages | grep -q com.ahmed.audio_extractor; then
-  for i in 1 2 3; do
-    adb install -r -t video-to-audio.apk && break
-    sleep 10
-  done
+  for i in 1 2 3; do adb install -r -t video-to-audio.apk && break; sleep 10; done
 fi
-echo "installed:" >> log.txt
-adb shell pm list packages | grep -i ahmed >> log.txt 2>&1
-if ! adb shell pm list packages | grep -q com.ahmed.audio_extractor; then
-  echo "APP NOT INSTALLED"; shot v3_debug_notinstalled.png; exit 1
-fi
+say "== packages: $(adb shell pm list packages | grep -i ahmed | tr -d '\r')"
 
-ffmpeg -y -loglevel error -f lavfi -i testsrc=d=6:s=320x240:r=24 -c:v libx264 -pix_fmt yuv420p test_video.mp4
-ffmpeg -y -loglevel error -f lavfi -i sine=f=500:d=4 test_audio.mp3
-adb push test_video.mp4 /sdcard/Download/test_video.mp4
-adb push test_audio.mp3 /sdcard/Download/test_audio.mp3
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/test_video.mp4 >/dev/null
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/test_audio.mp3 >/dev/null
+say "== launch"
+for i in 1 2 3 4 5; do
+  adb shell am start -W -n com.ahmed.audio_extractor/.MainActivity 2>&1 | tr -d '\r' | tail -4 | tee -a "$LOG"
+  sleep 6
+  say "resumed: $(adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -2 | tr -d '\r')"
+  dump
+  if grep -q 'Extract audio' ui.xml; then say "app up on try $i"; break; fi
+done
+shot v3_launch.png
+dump; say "== ui after launch: $(texts)"
 
-launch() { # bring the app to the front, retrying while the emulator settles
-  for i in 1 2 3 4 5 6; do
-    adb shell monkey -p com.ahmed.audio_extractor -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
-    adb shell am start -W -n com.ahmed.audio_extractor/.MainActivity >/dev/null 2>&1
-    sleep 8
-    dump
-    if grep -q 'Extract audio' ui.xml; then echo "app up on try $i"; return 0; fi
-  done
-  echo "APP DID NOT START"
-  shot v3_debug_launch_fail.png
-  return 1
-}
-launch || exit 1
+say "== typing link"
 tapfind 'CLASS:EditText'; sleep 1
-adb shell input text "https://www.facebook.com/facebook/videos/10153231379946729/"
-sleep 1
-adb shell input keyevent 4   # close the keyboard
+adb shell input text "https://vt.tiktok.com/ZSsTJW3YR/"
 sleep 2
-shot v3_1_extract.png
-
-pick() { # $1 button text, $2 file name
-  tapfind "$1"; sleep 4
-  tapfind '^ALLOW\s*$' && sleep 3
-  tapfind 'Show roots'; sleep 3
-  tapfind '^Downloads$' || { sleep 3; tapfind '^Downloads$'; }
-  sleep 3
-  shot "v3_debug_list_$2.png"
-  tapfind "TEXTONLY:$2" || tapfind "Preview the file $2" || tapfind "$2"
-  sleep 3
-  shot "v3_debug_sel_$2.png"
-  if ! inapp; then
-    echo "second tap on $2"
-    tapfind "TEXTONLY:$2"; sleep 3
-  fi
-  if ! inapp; then confirm; fi
-  if ! inapp; then
-    echo "PICKER STILL OPEN after $2"
-    cp ui.xml "v3_picker_$2.xml"
-    for i in 1 2 3; do adb shell input keyevent 4; sleep 2; inapp && break; done
-  fi
-}
-
-tapfind 'Merge'; sleep 3
-pick 'Pick video' test_video.mp4
-shot v3_debug_after_video.png
-pick 'Pick audio' test_audio.mp3
-sleep 2
-shot v3_2_merge.png
-
-# If both files were picked, run a merge from the app for end-to-end proof.
-if ! grep -q 'Pick video' ui.xml && ! grep -q 'Pick audio' ui.xml; then
-  tapfind 'Merge into new video'; sleep 75
-  shot v3_4_merge_result.png
-fi
-
-if ! inapp; then adb shell input keyevent 4; sleep 2; fi
-tapfind 'Transcript'; sleep 3
-tapfind 'CLASS:EditText'; sleep 1
-adb shell input text "https://www.facebook.com/facebook/videos/10153231379946729/"
-sleep 1
 adb shell input keyevent 4
-sleep 2
-shot v3_3_captions.png
-adb logcat -d -s flutter AndroidRuntime >> log.txt
+sleep 1
+dump; say "== ui with link: $(texts)"
+shot v3_typed.png
+
+say "== extract"
+tapfind 'Extract audio'
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  sleep 10
+  dump
+  t=$(texts)
+  say "t=$((i*10))s: $t"
+  case "$t" in
+    *"MB)"*) say "RESULT: audio file produced"; break ;;
+    *"Failed"*|*"error"*|*"longer than"*|*"Could not"*|*"Timed out"*) say "RESULT: error shown"; break ;;
+  esac
+done
+shot v3_extract_result.png
+dump; say "== final ui: $(texts)"
+
+say "== merge tab"
+tapfind 'Merge'; sleep 2
+dump; say "merge tab ui: $(texts)"
+shot v3_merge_tab.png
+say "== transcript tab"
+tapfind 'Transcript'; sleep 2
+dump; say "transcript tab ui: $(texts)"
+shot v3_transcript_tab.png
+
+say "== logcat"
+adb logcat -d 2>/dev/null | grep -iE "audio_extractor|flutter|FATAL|libc |crash" | tail -120 >> "$LOG"
